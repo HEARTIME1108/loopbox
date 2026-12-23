@@ -10,13 +10,21 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    name: build (${{ matrix.label }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-15, macos-14]
+    runs-on: ${{ matrix.label }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Build unsigned archive
         run: |
@@ -44,6 +52,6 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LoopBox-unsigned-ipa
+          name: ipa-${{ matrix.label }}
           path: build/LoopBox-unsigned.ipa
           retention-days: 30
