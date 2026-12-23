@@ -21,6 +21,7 @@ struct PlayerView: View {
                 model.attachPiP(controller)
             }
             .ignoresSafeArea()
+            .allowsHitTesting(false)
 
             if let error = model.errorMessage {
                 VStack(spacing: 8) {
@@ -34,19 +35,30 @@ struct PlayerView: View {
                 .padding()
             }
 
+            // 点空白处显示 / 隐藏控制条。放在控制条下层，避免吃掉按钮的点击
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        controlsVisible.toggle()
+                    }
+                    if controlsVisible { scheduleAutoHide() }
+                }
+
             if controlsVisible {
                 controls
                     .transition(.opacity)
             }
         }
         .statusBarHidden()
-        .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                controlsVisible.toggle()
-            }
-            if controlsVisible { scheduleAutoHide() }
-        }
+        .gesture(
+            DragGesture(minimumDistance: 40)
+                .onEnded { value in
+                    if value.translation.height > 120 && abs(value.translation.width) < 90 {
+                        dismiss()
+                    }
+                }
+        )
         .onAppear {
             model.loop = settings.loopPlayback
             model.onProgress = { seconds in
@@ -101,6 +113,8 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.headline)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -119,17 +133,32 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: library.item(with: item.id)?.isFavorite == true ? "star.fill" : "star")
                     .foregroundStyle(library.item(with: item.id)?.isFavorite == true ? .yellow : .white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
         }
+    }
+
+    private func iconButton(_ name: String, size: CGFloat = 18, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: size))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var centerButtons: some View {
         HStack(spacing: 44) {
             Button {
                 model.seek(by: -10)
+                scheduleAutoHide()
             } label: {
                 Image(systemName: "gobackward.10")
                     .font(.system(size: 26))
+                    .frame(width: 56, height: 56)
+                    .contentShape(Rectangle())
             }
 
             Button {
@@ -138,15 +167,20 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: 62))
+                    .contentShape(Rectangle())
             }
 
             Button {
                 model.seek(by: 10)
+                scheduleAutoHide()
             } label: {
                 Image(systemName: "goforward.10")
                     .font(.system(size: 26))
+                    .frame(width: 56, height: 56)
+                    .contentShape(Rectangle())
             }
         }
+        .buttonStyle(.plain)
     }
 
     private var bottomBar: some View {
@@ -176,7 +210,7 @@ struct PlayerView: View {
                     .frame(width: 52, alignment: .trailing)
             }
 
-            HStack(spacing: 22) {
+            HStack(spacing: 14) {
                 Menu {
                     ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { value in
                         Button {
@@ -188,31 +222,23 @@ struct PlayerView: View {
                 } label: {
                     Text(String(format: "%.2fx", model.rate))
                         .font(.caption.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
 
-                Button {
+                iconButton(model.loop ? "repeat.1" : "repeat") {
                     model.toggleLoop()
-                } label: {
-                    Image(systemName: model.loop ? "repeat.1" : "repeat")
-                        .font(.system(size: 17))
-                        .foregroundStyle(model.loop ? Color.accentColor : .white)
                 }
+                .foregroundStyle(model.loop ? Color.accentColor : .white)
 
-                Button {
+                iconButton("pip.enter") {
                     model.startPiP()
-                } label: {
-                    Image(systemName: "pip.enter")
-                        .font(.system(size: 17))
                 }
 
                 Spacer()
 
-                Button {
-                    let url = item.url
-                    ShareSheetPresenter.present(url)
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 17))
+                iconButton("square.and.arrow.up") {
+                    ShareSheetPresenter.present(item.url)
                 }
             }
         }
@@ -415,6 +441,7 @@ struct PlayerSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> SurfaceView {
         let view = SurfaceView()
         view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
         view.playerLayer.player = player
         view.playerLayer.videoGravity = .resizeAspect
 
