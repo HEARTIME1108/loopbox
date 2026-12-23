@@ -1,0 +1,455 @@
+import SwiftUI
+import AVKit
+import AVFoundation
+
+struct PlayerView: View {
+    let item: MediaItem
+
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var settings: AppSettings
+
+    @StateObject private var model = PlayerModel()
+    @State private var controlsVisible = true
+    @State private var hideTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            PlayerSurface(player: model.player) { controller in
+                model.attachPiP(controller)
+            }
+            .ignoresSafeArea()
+
+            if let error = model.errorMessage {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.largeTitle)
+                    Text(error)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.white)
+                .padding()
+            }
+
+            if controlsVisible {
+                controls
+                    .transition(.opacity)
+            }
+        }
+        .statusBarHidden()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                controlsVisible.toggle()
+            }
+            if controlsVisible { scheduleAutoHide() }
+        }
+        .onAppear {
+            model.loop = settings.loopPlayback
+            model.onProgress = { seconds in
+                library.updateProgress(item, seconds: seconds)
+            }
+            model.onDuration = { seconds in
+                library.updateDuration(item, seconds: seconds)
+            }
+            model.onEnd = {
+                if settings.loopPlayback {
+                    model.replay()
+                } else {
+                    controlsVisible = true
+                }
+            }
+            let start = settings.resumePlayback ? item.progress : 0
+            model.load(url: item.url, startAt: start)
+            scheduleAutoHide()
+        }
+        .onDisappear {
+            model.saveProgress()
+            hideTask?.cancel()
+        }
+    }
+
+    private var controls: some View {
+        VStack {
+            topBar
+            Spacer()
+            centerButtons
+            Spacer()
+            bottomBar
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(
+            LinearGradient(
+                colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.65)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        )
+        .foregroundStyle(.white)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.headline)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(item.sizeText)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+
+            Spacer()
+
+            Button {
+                library.toggleFavorite(item)
+            } label: {
+                Image(systemName: library.item(with: item.id)?.isFavorite == true ? "star.fill" : "star")
+                    .foregroundStyle(library.item(with: item.id)?.isFavorite == true ? .yellow : .white)
+            }
+        }
+    }
+
+    private var centerButtons: some View {
+        HStack(spacing: 44) {
+            Button {
+                model.seek(by: -10)
+            } label: {
+                Image(systemName: "gobackward.10")
+                    .font(.system(size: 26))
+            }
+
+            Button {
+                model.togglePlay()
+                scheduleAutoHide()
+            } label: {
+                Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 62))
+            }
+
+            Button {
+                model.seek(by: 10)
+            } label: {
+                Image(systemName: "goforward.10")
+                    .font(.system(size: 26))
+            }
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Text(Self.timeText(model.position))
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 52, alignment: .leading)
+
+                Slider(
+                    value: Binding(
+                        get: { min(max(model.position, 0), max(model.duration, 1)) },
+                        set: { model.position = $0 }
+                    ),
+                    in: 0...max(model.duration, 1),
+                    onEditingChanged: { editing in
+                        if !editing {
+                            model.seek(to: model.position)
+                            model.saveProgress()
+                        }
+                    }
+                )
+                .tint(.white)
+
+                Text(Self.timeText(model.duration))
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 52, alignment: .trailing)
+            }
+
+            HStack(spacing: 22) {
+                Menu {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { value in
+                        Button {
+                            model.setRate(Float(value))
+                        } label: {
+                            Text(String(format: "%.2fx", value))
+                        }
+                    }
+                } label: {
+                    Text(String(format: "%.2fx", model.rate))
+                        .font(.caption.weight(.semibold))
+                }
+
+                Button {
+                    model.toggleLoop()
+                } label: {
+                    Image(systemName: model.loop ? "repeat.1" : "repeat")
+                        .font(.system(size: 17))
+                        .foregroundStyle(model.loop ? Color.accentColor : .white)
+                }
+
+                Button {
+                    model.startPiP()
+                } label: {
+                    Image(systemName: "pip.enter")
+                        .font(.system(size: 17))
+                }
+
+                Spacer()
+
+                Button {
+                    let url = item.url
+                    ShareSheetPresenter.present(url)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 17))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func scheduleAutoHide() {
+        hideTask?.cancel()
+        guard model.isPlaying else { return }
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled {
+                await MainActor.run {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        controlsVisible = false
+                    }
+                }
+            }
+        }
+    }
+
+    static func timeText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "00:00" }
+        let total = Int(seconds.rounded())
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%02d:%02d", minutes, secs)
+    }
+}
+
+// MARK: - 播放控制
+
+final class PlayerModel: ObservableObject {
+    @Published var isPlaying = false
+    @Published var position: Double = 0
+    @Published var duration: Double = 0
+    @Published var isReady = false
+    @Published var errorMessage: String?
+    @Published var rate: Float = 1.0
+    @Published var loop = false
+
+    let player = AVPlayer()
+
+    var onProgress: ((Double) -> Void)?
+    var onDuration: ((Double) -> Void)?
+    var onEnd: (() -> Void)?
+
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var lastSaved: Double = 0
+    private var pipController: AVPictureInPictureController?
+
+    deinit {
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+    }
+
+    func load(url: URL, startAt: Double) {
+        let asset = AVURLAsset(url: url)
+        let playerItem = AVPlayerItem(asset: asset)
+        player.replaceCurrentItem(with: playerItem)
+        player.actionAtItemEnd = .pause
+
+        addObservers()
+
+        Task { [weak self] in
+            guard let self else { return }
+            let loaded = try? await asset.load(.duration)
+            let seconds: Double
+            if let loaded, loaded.isNumeric {
+                seconds = CMTimeGetSeconds(loaded)
+            } else {
+                seconds = 0
+            }
+            await MainActor.run {
+                if seconds.isFinite && seconds > 0 {
+                    self.duration = seconds
+                    self.onDuration?(seconds)
+                }
+                self.isReady = true
+                if startAt > 1 {
+                    self.seek(to: startAt)
+                }
+                self.player.play()
+                self.player.rate = self.rate
+                self.isPlaying = true
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: playerItem,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.isPlaying = false
+            if self.loop {
+                self.replay()
+            } else {
+                self.onEnd?()
+            }
+        }
+    }
+
+    private func addObservers() {
+        guard timeObserver == nil else { return }
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.4, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            guard let self else { return }
+            let seconds = CMTimeGetSeconds(time)
+            guard seconds.isFinite else { return }
+            self.position = seconds
+            self.isPlaying = self.player.rate > 0
+            if abs(seconds - self.lastSaved) >= 5 {
+                self.lastSaved = seconds
+                self.onProgress?(seconds)
+            }
+        }
+    }
+
+    func togglePlay() {
+        if player.rate > 0 {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            player.rate = rate
+            isPlaying = true
+        }
+    }
+
+    func replay() {
+        seek(to: 0)
+        player.play()
+        player.rate = rate
+        isPlaying = true
+    }
+
+    func seek(to seconds: Double) {
+        let target = CMTime(seconds: max(seconds, 0), preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        position = seconds
+    }
+
+    func seek(by delta: Double) {
+        seek(to: position + delta)
+    }
+
+    func setRate(_ value: Float) {
+        rate = value
+        if player.rate > 0 {
+            player.rate = value
+        }
+    }
+
+    func toggleLoop() {
+        loop.toggle()
+    }
+
+    func saveProgress() {
+        onProgress?(position)
+    }
+
+    func attachPiP(_ controller: AVPictureInPictureController?) {
+        pipController = controller
+        controller?.canStartPictureInPictureAutomaticallyFromInline = true
+    }
+
+    func startPiP() {
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else {
+            pipController.startPictureInPicture()
+        }
+    }
+}
+
+// MARK: - 播放画面
+
+struct PlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+    var onControllerReady: (AVPictureInPictureController?) -> Void
+
+    final class SurfaceView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    func makeUIView(context: Context) -> SurfaceView {
+        let view = SurfaceView()
+        view.backgroundColor = .black
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+
+        var controller: AVPictureInPictureController?
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            controller = AVPictureInPictureController(playerLayer: view.playerLayer)
+        }
+        let ready = controller
+        DispatchQueue.main.async {
+            onControllerReady(ready)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: SurfaceView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+
+// MARK: - 分享
+
+enum ShareSheetPresenter {
+    static func present(_ url: URL) {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else {
+            return
+        }
+        var top = root
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.popoverPresentationController?.sourceView = top.view
+        top.present(controller, animated: true)
+    }
+}
