@@ -83,7 +83,7 @@ struct VaultView: View {
                 title: "解锁私密空间",
                 subtitle: "输入密码访问私密文件",
                 verify: { vault.verifyAndUnlock($0) },
-                onSuccess: { },
+                onSuccess: { _ in },
                 biometricTitle: vault.biometricAvailable ? "使用 Face ID 解锁" : nil,
                 biometricAction: {
                     Task { _ = await vault.unlockWithBiometrics() }

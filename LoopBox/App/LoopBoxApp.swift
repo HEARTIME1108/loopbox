@@ -65,7 +65,7 @@ struct RootView: View {
                         title: "解锁 LoopBox",
                         subtitle: "输入密码继续",
                         verify: { vault.verify($0) },
-                        onSuccess: {
+                        onSuccess: { _ in
                             vault.unlock()
                             isLocked = false
                         }

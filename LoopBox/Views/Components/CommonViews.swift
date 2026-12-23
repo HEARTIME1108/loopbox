@@ -159,7 +159,7 @@ struct PasscodeView: View {
     let title: String
     var subtitle: String = ""
     let verify: (String) -> Bool
-    let onSuccess: () -> Void
+    let onSuccess: (String) -> Void
     var biometricTitle: String? = nil
     var biometricAction: (() -> Void)? = nil
     var onCancel: (() -> Void)? = nil
@@ -272,8 +272,9 @@ struct PasscodeView: View {
             return
         }
         if verify(input) {
+            let code = input
             input = ""
-            onSuccess()
+            onSuccess(code)
         } else {
             errorText = "密码不正确"
             input = ""
@@ -295,7 +296,7 @@ struct PasscodeSetupView: View {
                 title: "再次输入",
                 subtitle: "确认刚才设置的密码",
                 verify: { $0 == first },
-                onSuccess: { onSave(first) },
+                onSuccess: { _ in onSave(first) },
                 onCancel: { self.first = nil }
             )
         } else {
