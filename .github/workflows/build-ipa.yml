@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        label: [macos-15, macos-14]
+        label: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.label }}
     steps:
       - name: Checkout
