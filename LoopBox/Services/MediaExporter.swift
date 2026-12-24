@@ -77,9 +77,9 @@ enum MediaExporter {
 
         try await PHPhotoLibrary.shared().performChanges {
             if item.kind == .video {
-                PHAssetChangeRequest.creationRequestForResourceFromVideo(atFileURL: url)
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             } else {
-                PHAssetChangeRequest.creationRequestForResourceFromImage(atFileURL: url)
+                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
             }
         }
     }
