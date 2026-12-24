@@ -452,6 +452,7 @@ struct BrowserView: View {
     @State private var showBookmarks = false
     @State private var showHistory = false
     @State private var message: String?
+    @State private var isProbingPage = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -470,6 +471,27 @@ struct BrowserView: View {
                 if model.tabs.isEmpty {
                     EmptyStateView(icon: "safari", title: "新建一个标签页开始浏览", message: "支持标签页、书签、历史记录与无痕模式")
                 }
+                if let tab = model.selectedTab, tab.id == model.selectedID, !tab.foundMedia.isEmpty {
+                    VStack {
+                        Spacer()
+                        Button {
+                            showMedia = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                Text("发现 \(tab.foundMedia.count) 个视频，点击下载")
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.regularMaterial, in: Capsule())
+                            .overlay(Capsule().stroke(Color.accentColor.opacity(0.35), lineWidth: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 14)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             bottomBar
         }
@@ -485,8 +507,11 @@ struct BrowserView: View {
         .sheet(isPresented: $showTabs) {
             tabsSheet
         }
-        .sheet(isPresented: $showMedia) {
+        .sheet(isPresented: $showMedia, onDismiss: nil) {
             mediaSheet
+        }
+        .onChange(of: showMedia) { _, newValue in
+            if newValue { fillMediaIfNeeded() }
         }
         .sheet(isPresented: $showBookmarks) {
             bookmarksSheet
@@ -712,6 +737,21 @@ struct BrowserView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func fillMediaIfNeeded() {
+        guard let tab = model.selectedTab, tab.foundMedia.isEmpty, !isProbingPage else { return }
+        guard let url = URL(string: model.currentURL), let scheme = url.scheme?.lowercased(), scheme.hasPrefix("http") else { return }
+        isProbingPage = true
+        Task {
+            let found = (try? await MediaProbe.probe(url)) ?? []
+            await MainActor.run {
+                isProbingPage = false
+                if tab.foundMedia.isEmpty, !found.isEmpty {
+                    tab.foundMedia = found
+                }
+            }
+        }
     }
 
     private var mediaSheet: some View {

@@ -36,6 +36,19 @@ struct TransferItem: Identifiable, Equatable {
     var isHLS: Bool = false
     var errorMessage: String?
     var createdAt: Date = Date()
+    var bytesPerSecond: Double = 0
+
+    var percentText: String {
+        guard totalBytes > 0 else { return state == .finished ? "100%" : "—" }
+        return "\(Int((progress * 100).rounded()))%"
+    }
+
+    var speedText: String {
+        guard bytesPerSecond > 1 else { return "" }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: Int64(bytesPerSecond)) + "/s"
+    }
 
     var sizeText: String {
         let formatter = ByteCountFormatter()
@@ -70,6 +83,7 @@ final class DownloadManager: NSObject, ObservableObject {
     private var hlsTasks: [Int: UUID] = [:]
     private var runningTasks: [UUID: URLSessionTask] = [:]
     private var resumeData: [UUID: Data] = [:]
+    private var lastSample: [UUID: (time: TimeInterval, bytes: Int64)] = [:]
 
     var activeCount: Int {
         transfers.filter { $0.state.isActive }.count
@@ -225,10 +239,26 @@ extension DownloadManager: URLSessionDownloadDelegate {
     ) {
         guard let id = fileTasks[downloadTask.taskIdentifier] else { return }
         let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : 0
+
+        let now = Date().timeIntervalSince1970
+        var speed: Double = 0
+        if let prev = lastSample[id] {
+            let elapsed = now - prev.time
+            if elapsed >= 0.5 {
+                speed = Double(totalBytesWritten - prev.bytes) / elapsed
+                lastSample[id] = (now, totalBytesWritten)
+            } else {
+                speed = transfers.first(where: { $0.id == id })?.bytesPerSecond ?? 0
+            }
+        } else {
+            lastSample[id] = (now, totalBytesWritten)
+        }
+
         update(id) { item in
             item.receivedBytes = totalBytesWritten
             item.totalBytes = expected
             item.progress = expected > 0 ? min(Double(totalBytesWritten) / Double(expected), 0.999) : 0
+            item.bytesPerSecond = max(speed, 0)
         }
     }
 
@@ -248,7 +278,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 transfer.progress = 1
                 transfer.totalBytes = stored.size
                 transfer.receivedBytes = stored.size
+                transfer.bytesPerSecond = 0
             }
+            lastSample[id] = nil
         } catch {
             update(id) { transfer in
                 transfer.state = .failed
@@ -326,7 +358,9 @@ extension DownloadManager: AVAssetDownloadDelegate {
                 transfer.progress = 1
                 transfer.totalBytes = stored.size
                 transfer.receivedBytes = stored.size
+                transfer.bytesPerSecond = 0
             }
+            lastSample[id] = nil
         } catch {
             update(id) { transfer in
                 transfer.state = .failed

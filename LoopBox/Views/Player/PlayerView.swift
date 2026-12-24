@@ -81,7 +81,7 @@ struct PlayerView: View {
             }
         }
         .statusBarHidden()
-        .gesture(
+        .simultaneousGesture(
             DragGesture(minimumDistance: 40)
                 .onEnded { value in
                     if value.translation.height > 120 && abs(value.translation.width) < 90 {
@@ -356,6 +356,10 @@ struct PlayerView: View {
         } else {
             dismiss()
         }
+        // 兜底：若 SwiftUI 的关闭没有生效，直接在 UIKit 层关掉最上层的全屏控制器
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            PlayerDismissal.dismissTopPresentedIfNeeded()
+        }
     }
 
     private func scheduleAutoHide() {
@@ -577,6 +581,22 @@ struct PlayerSurface: UIViewRepresentable {
 }
 
 // MARK: - 分享
+
+/// 退出播放器的兜底手段：SwiftUI 的状态关闭万一没生效，就从 UIKit 层关掉最上层页面
+enum PlayerDismissal {
+    static func dismissTopPresentedIfNeeded() {
+        guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }),
+              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        guard top !== root else { return }
+        top.dismiss(animated: true)
+    }
+}
 
 enum ShareSheetPresenter {
     static func present(_ url: URL) {

@@ -28,6 +28,7 @@ struct LoopBoxApp: App {
 struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var vault: VaultManager
+    @EnvironmentObject private var downloads: DownloadManager
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selection: Int = 0
@@ -73,6 +74,17 @@ struct RootView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if !isLocked, let transfer = downloads.transfers.first(where: { $0.state.isActive }) {
+                DownloadBanner(transfer: transfer) {
+                    selection = 2
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 64)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: downloads.activeCount)
         .onAppear {
             isLocked = settings.lockOnLaunch && vault.hasPasscode
         }
@@ -82,5 +94,41 @@ struct RootView: View {
                 vault.lock()
             }
         }
+    }
+}
+
+/// 全局下载提示条：只要有任务在跑，任何页面都能看到进度与网速
+private struct DownloadBanner: View {
+    let transfer: TransferItem
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(transfer.title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    ProgressView(value: max(transfer.progress, 0.02))
+                        .progressViewStyle(.linear)
+                }
+                Text(transfer.speedText.isEmpty ? transfer.percentText : transfer.speedText)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.secondary.opacity(0.18), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+        }
+        .buttonStyle(.plain)
     }
 }

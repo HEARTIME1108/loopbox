@@ -177,9 +177,18 @@ struct DownloadView: View {
                     Text(transfer.title)
                         .font(.subheadline)
                         .lineLimit(1)
-                    Text("\(transfer.state.title) · \(transfer.sizeText)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(detailText(for: transfer))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if transfer.state == .running, !transfer.speedText.isEmpty {
+                            Text(transfer.speedText)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tint)
+                        }
+                    }
                 }
                 Spacer()
                 controls(for: transfer)
@@ -189,7 +198,6 @@ struct DownloadView: View {
                 ProgressView(value: max(transfer.progress, 0.02))
                     .progressViewStyle(.linear)
             }
-
             if let error = transfer.errorMessage, transfer.state == .failed {
                 Text(error)
                     .font(.caption2)
@@ -240,6 +248,21 @@ struct DownloadView: View {
         }
         .buttonStyle(.plain)
         .font(.system(size: 18))
+    }
+
+    private func detailText(for transfer: TransferItem) -> String {
+        switch transfer.state {
+        case .finished:
+            return "已完成 · \(transfer.sizeText)"
+        case .failed:
+            return "失败"
+        case .paused:
+            return "已暂停 · \(transfer.percentText) · \(transfer.sizeText)"
+        case .waiting:
+            return "等待中"
+        case .running:
+            return "\(transfer.percentText) · \(transfer.sizeText)"
+        }
     }
 
     private func icon(for transfer: TransferItem) -> String {
