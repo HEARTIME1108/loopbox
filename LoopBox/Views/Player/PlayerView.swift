@@ -4,6 +4,7 @@ import AVFoundation
 
 struct PlayerView: View {
     let item: MediaItem
+    var onClose: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: LibraryStore
@@ -12,6 +13,8 @@ struct PlayerView: View {
     @StateObject private var model = PlayerModel()
     @State private var controlsVisible = true
     @State private var hideTask: Task<Void, Never>?
+    @State private var isExporting = false
+    @State private var exportMessage: String?
 
     var body: some View {
         ZStack {
@@ -49,13 +52,40 @@ struct PlayerView: View {
                 controls
                     .transition(.opacity)
             }
+
+            // 常驻退出按钮：控制条自动隐藏时也一直显示，保证任何时候都能返回
+            if !controlsVisible {
+                VStack {
+                    HStack {
+                        Button(action: close) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 14, weight: .bold))
+                                Text("返回")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(.white.opacity(0.18), in: Capsule())
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .padding(.leading, 14)
+                .padding(.top, 6)
+                .transition(.opacity)
+            }
         }
         .statusBarHidden()
         .gesture(
             DragGesture(minimumDistance: 40)
                 .onEnded { value in
                     if value.translation.height > 120 && abs(value.translation.width) < 90 {
-                        dismiss()
+                        close()
                     }
                 }
         )
@@ -81,6 +111,14 @@ struct PlayerView: View {
         .onDisappear {
             model.saveProgress()
             hideTask?.cancel()
+        }
+        .alert("提示", isPresented: Binding(
+            get: { exportMessage != nil },
+            set: { if !$0 { exportMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { exportMessage = nil }
+        } message: {
+            Text(exportMessage ?? "")
         }
     }
 
@@ -108,13 +146,15 @@ struct PlayerView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.headline)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            Button(action: close) {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.down")
+                        .font(.headline)
+                    Text("完成")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(minWidth: 76, minHeight: 44)
+                .contentShape(Rectangle())
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -127,6 +167,11 @@ struct PlayerView: View {
             }
 
             Spacer()
+
+            if isExporting {
+                ProgressView()
+                    .tint(.white)
+            }
 
             Button {
                 library.toggleFavorite(item)
@@ -237,12 +282,80 @@ struct PlayerView: View {
 
                 Spacer()
 
-                iconButton("square.and.arrow.up") {
-                    ShareSheetPresenter.present(item.url)
+                Menu {
+                    Button {
+                        exportMedia { ShareSheetPresenter.present($0) }
+                    } label: {
+                        Label("分享视频", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        exportMedia { ShareSheetPresenter.presentSavingToFiles($0) }
+                    } label: {
+                        Label("保存到文件", systemImage: "folder")
+                    }
+                    Button {
+                        saveMediaToPhotos()
+                    } label: {
+                        Label("保存到相册", systemImage: "photo.on.rectangle.angled")
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 18))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
         .buttonStyle(.plain)
+    }
+
+    private func exportMedia(completion: @escaping (URL) -> Void) {
+        guard !isExporting else { return }
+        isExporting = true
+        Task {
+            do {
+                let url = try await MediaExporter.fileURL(for: item)
+                await MainActor.run {
+                    isExporting = false
+                    completion(url)
+                }
+            } catch {
+                await MainActor.run {
+                    isExporting = false
+                    exportMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func saveMediaToPhotos() {
+        guard !isExporting else { return }
+        isExporting = true
+        Task {
+            do {
+                try await MediaExporter.saveToPhotos(item)
+                await MainActor.run {
+                    isExporting = false
+                    exportMessage = "已保存到系统相册"
+                }
+            } catch {
+                await MainActor.run {
+                    isExporting = false
+                    exportMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func close() {
+        hideTask?.cancel()
+        model.player.pause()
+        model.saveProgress()
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     private func scheduleAutoHide() {
@@ -467,16 +580,27 @@ struct PlayerSurface: UIViewRepresentable {
 
 enum ShareSheetPresenter {
     static func present(_ url: URL) {
+        guard let top = topViewController() else { return }
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.popoverPresentationController?.sourceView = top.view
+        top.present(controller, animated: true)
+    }
+
+    static func presentSavingToFiles(_ url: URL) {
+        guard let top = topViewController() else { return }
+        let controller = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        top.present(controller, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
               let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else {
-            return
+            return nil
         }
         var top = root
         while let presented = top.presentedViewController {
             top = presented
         }
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        controller.popoverPresentationController?.sourceView = top.view
-        top.present(controller, animated: true)
+        return top
     }
 }

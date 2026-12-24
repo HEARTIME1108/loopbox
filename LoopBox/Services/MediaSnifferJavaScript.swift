@@ -4,24 +4,46 @@ import Foundation
 enum MediaSnifferJavaScript {
     static let source = """
     (function () {
-      if (window.__loopboxSniffer) { return; }
+      if (window.__loopboxSniffer) {
+        if (window.__loopboxScan) { window.__loopboxScan(); }
+        return;
+      }
       window.__loopboxSniffer = true;
       var sent = {};
-      var pattern = /\\.(mp4|m3u8|webm|mov|m4v|mp3|m4a|aac|flv)(\\?|$)/i;
+      var pattern = /\\.(mp4|m3u8|webm|mov|m4v|mp3|m4a|aac|flv)([?#&/]|$)/i;
 
       function post(raw, kind) {
         if (!raw || typeof raw !== 'string') { return; }
-        var url = raw;
-        if (url.indexOf('blob:') === 0) { return; }
-        if (url.indexOf('http') !== 0 && url.indexOf('//') !== 0) { return; }
-        if (url.indexOf('//') === 0) { url = location.protocol + url; }
-        if (!pattern.test(url)) { return; }
+        var url = raw.trim();
+        if (!url || url.indexOf('blob:') === 0 || url.indexOf('data:') === 0) { return; }
+        url = url.split(String.fromCharCode(92, 47)).join('/');
+        try { url = new URL(url, location.href).href; } catch (e) { return; }
+        if (!/^https?:/i.test(url) || !pattern.test(url)) { return; }
         if (sent[url]) { return; }
         sent[url] = 1;
         try {
           window.webkit.messageHandlers.mediaFound.postMessage({ url: url, kind: kind || '' });
         } catch (e) {}
       }
+
+      // 必须在页面脚本之前装好钩子，才能抓到首次播放就发出的 m3u8 / mp4 请求
+      try {
+        if (window.fetch) {
+          var originalFetch = window.fetch;
+          window.fetch = function (input) {
+            try { post(typeof input === 'string' ? input : (input && input.url), 'fetch'); } catch (e) {}
+            return originalFetch.apply(this, arguments);
+          };
+        }
+      } catch (e) {}
+
+      try {
+        var originalOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          try { post(url, 'xhr'); } catch (e) {}
+          return originalOpen.apply(this, arguments);
+        };
+      } catch (e) {}
 
       function scan() {
         try {
@@ -40,8 +62,8 @@ enum MediaSnifferJavaScript {
         } catch (e) {}
 
         try {
-          var html = document.documentElement.outerHTML;
-          var re = /https?:\\/\\/[^\\s"'<>\\\\]+\\.(?:mp4|m3u8|webm|mov|m4v|mp3|m4a|aac|flv)(?:\\?[^\\s"'<>\\\\]*)?/gi;
+          var html = document.documentElement ? document.documentElement.outerHTML : '';
+          var re = /https?:\\/\\/[^\\s"'<>\\\\]+\\.(?:mp4|m3u8|webm|mov|m4v|mp3|m4a|aac|flv)(?:[?#][^\\s"'<>\\\\]*)?/gi;
           var match;
           var guardCount = 0;
           while ((match = re.exec(html)) !== null && guardCount < 60) {
@@ -54,6 +76,7 @@ enum MediaSnifferJavaScript {
       window.__loopboxScan = scan;
       setInterval(scan, 1500);
       document.addEventListener('click', function () { setTimeout(scan, 1200); }, true);
+      document.addEventListener('play', function () { scan(); }, true);
       document.addEventListener('loadedmetadata', function () { scan(); }, true);
       scan();
     })();

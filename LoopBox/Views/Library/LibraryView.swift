@@ -35,7 +35,9 @@ struct LibraryFolderView: View {
     @State private var showVault = false
     @State private var playingItem: MediaItem?
     @State private var previewItem: MediaItem?
-    @State private var shareItem: MediaItem?
+    @State private var shareURL: URL?
+    @State private var isExporting = false
+    @State private var noticeMessage: String?
 
     @State private var renameTarget: MediaItem?
     @State private var renameText = ""
@@ -106,7 +108,9 @@ struct LibraryFolderView: View {
             VaultView()
         }
         .fullScreenCover(item: $playingItem) { item in
-            PlayerView(item: item)
+            PlayerView(item: item, onClose: {
+                playingItem = nil
+            })
         }
         .sheet(item: $previewItem) { item in
             NavigationStack {
@@ -121,8 +125,13 @@ struct LibraryFolderView: View {
                     }
             }
         }
-        .sheet(item: $shareItem) { item in
-            ShareSheet(items: [item.url])
+        .sheet(isPresented: Binding(
+            get: { shareURL != nil },
+            set: { if !$0 { shareURL = nil } }
+        )) {
+            if let shareURL {
+                ShareSheet(items: [shareURL])
+            }
         }
         .alert("新建文件夹", isPresented: $showNewFolderAlert) {
             TextField("文件夹名称", text: $newFolderName)
@@ -166,6 +175,24 @@ struct LibraryFolderView: View {
             Button("好", role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+        .alert("完成", isPresented: Binding(
+            get: { noticeMessage != nil },
+            set: { if !$0 { noticeMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { noticeMessage = nil }
+        } message: {
+            Text(noticeMessage ?? "")
+        }
+        .overlay {
+            if isExporting {
+                ZStack {
+                    Color.black.opacity(0.25).ignoresSafeArea()
+                    ProgressView("正在导出视频…")
+                        .padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
         }
     }
 
@@ -323,9 +350,21 @@ struct LibraryFolderView: View {
             Label("移动到", systemImage: "folder")
         }
         Button {
-            shareItem = item
+            export(item) { shareURL = $0 }
         } label: {
             Label("分享", systemImage: "square.and.arrow.up")
+        }
+        Button {
+            export(item) { ShareSheetPresenter.presentSavingToFiles($0) }
+        } label: {
+            Label("保存到文件", systemImage: "folder")
+        }
+        if item.kind == .video || item.kind == .image {
+            Button {
+                saveToPhotos(item)
+            } label: {
+                Label("保存到相册", systemImage: "photo.on.rectangle.angled")
+            }
         }
         Button {
             moveToVault(item)
@@ -456,6 +495,44 @@ struct LibraryFolderView: View {
             try library.moveToVault(item)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func export(_ item: MediaItem, completion: @escaping (URL) -> Void) {
+        guard !isExporting else { return }
+        isExporting = true
+        Task {
+            do {
+                let url = try await MediaExporter.fileURL(for: item)
+                await MainActor.run {
+                    isExporting = false
+                    completion(url)
+                }
+            } catch {
+                await MainActor.run {
+                    isExporting = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func saveToPhotos(_ item: MediaItem) {
+        guard !isExporting else { return }
+        isExporting = true
+        Task {
+            do {
+                try await MediaExporter.saveToPhotos(item)
+                await MainActor.run {
+                    isExporting = false
+                    noticeMessage = "已保存到系统相册"
+                }
+            } catch {
+                await MainActor.run {
+                    isExporting = false
+                    errorMessage = error.localizedDescription
+                }
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import Combine
 
 // MARK: - 书签 / 历史
 
@@ -52,7 +53,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         controller.addUserScript(
             WKUserScript(
                 source: MediaSnifferJavaScript.source,
-                injectionTime: .atDocumentEnd,
+                injectionTime: .atDocumentStart,
                 forMainFrameOnly: false
             )
         )
@@ -118,7 +119,15 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         guard let body = message.body as? [String: Any],
               let raw = body["url"] as? String,
               let url = URL(string: raw) else { return }
-        let kind = MediaKind.from(fileExtension: url.pathExtension)
+        var kind = MediaKind.from(fileExtension: url.pathExtension)
+        if kind == .other {
+            let lower = raw.lowercased()
+            if [".mp4", ".m3u8", ".webm", ".mov", ".m4v", ".flv"].contains(where: { lower.contains($0) }) {
+                kind = .video
+            } else if [".mp3", ".m4a", ".aac"].contains(where: { lower.contains($0) }) {
+                kind = .audio
+            }
+        }
         guard kind == .video || kind == .audio else { return }
         guard !foundMedia.contains(where: { $0.url == url }) else { return }
         let isStream = url.absoluteString.lowercased().contains(".m3u8")
@@ -133,6 +142,12 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable {
         )
         if foundMedia.count > 40 {
             foundMedia.removeFirst(foundMedia.count - 40)
+        }
+    }
+
+    func rescanMedia() {
+        webView.evaluateJavaScript(MediaSnifferJavaScript.source) { [weak self] _, _ in
+            self?.webView.evaluateJavaScript("window.__loopboxScan && window.__loopboxScan();", completionHandler: nil)
         }
     }
 
@@ -230,7 +245,7 @@ extension BrowserTab: WKNavigationDelegate {
             urlString = url
             onVisited?(self, title, url)
         }
-        webView.evaluateJavaScript("window.__loopboxScan && window.__loopboxScan();", completionHandler: nil)
+        rescanMedia()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -280,6 +295,7 @@ final class BrowserModel: ObservableObject {
 
     private let bookmarksKey = "browser.bookmarks"
     private let historyKey = "browser.history"
+    private var tabObservers: [UUID: AnyCancellable] = [:]
 
     init() {
         load()
@@ -302,6 +318,9 @@ final class BrowserModel: ObservableObject {
                 self.currentTitle = title
             }
         }
+        tabObservers[tab.id] = tab.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         tabs.append(tab)
         select(tab)
         if let url {
@@ -317,6 +336,7 @@ final class BrowserModel: ObservableObject {
     }
 
     func close(_ tab: BrowserTab) {
+        tabObservers[tab.id] = nil
         tabs.removeAll { $0.id == tab.id }
         if selectedID == tab.id {
             if let next = tabs.last {
@@ -524,6 +544,7 @@ struct BrowserView: View {
             .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             Button {
+                model.selectedTab?.rescanMedia()
                 showMedia = true
             } label: {
                 ZStack(alignment: .topTrailing) {
